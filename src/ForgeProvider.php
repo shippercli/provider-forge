@@ -63,14 +63,20 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
 
         if (! isset($this->config['api_token']) || $this->config['api_token'] === '') {
             $errors[] = 'Forge API token is required';
+        } elseif ($this->unresolvedVariable($this->config['api_token']) !== null) {
+            $errors[] = 'Forge API token contains an unresolved environment variable';
         }
 
         if (! isset($this->config['server_id']) || $this->config['server_id'] === '') {
             $errors[] = 'Forge server ID is required';
+        } elseif (preg_match('/\A[1-9][0-9]*\z/', $this->getServerId()) !== 1) {
+            $errors[] = 'Forge server ID must be a positive integer';
         }
 
         if (! isset($this->config['organization_slug']) || $this->config['organization_slug'] === '') {
             $errors[] = 'Forge organization slug is required for API v2';
+        } elseif ($this->unresolvedVariable($this->config['organization_slug']) !== null) {
+            $errors[] = 'Forge organization slug contains an unresolved environment variable';
         }
 
         $domain = $this->profileValue($profile, 'domain');
@@ -94,9 +100,9 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         $profileName = method_exists($profile, 'name') ? $profile->name() : 'unknown';
         $branch = method_exists($profile, 'branch') ? $profile->branch() : 'main';
 
-        $blocked = null;
+        $blocked = $this->unresolvedTarget($project, $profile);
         $site = null;
-        try {
+        if ($blocked === null) try {
             $this->assertDatabaseServer($project);
             $site = $this->findSite($serverId, $domain);
             if ($site !== null && ! $this->isOwnedSite($site, $project, $profile)) {
@@ -197,6 +203,11 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         $errors = $this->validate($project, $profile);
         if ($errors !== []) {
             $this->lastError = implode('; ', $errors);
+            return false;
+        }
+        $unresolved = $this->unresolvedTarget($project, $profile);
+        if ($unresolved !== null) {
+            $this->lastError = $unresolved;
             return false;
         }
 
@@ -360,6 +371,34 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         $name = \str_replace('${PROFILE}', $profileName, $name);
 
         return $name;
+    }
+
+    /** Not part of validate(): "shipper validate" checks preview profiles without their pull request variables. */
+    private function unresolvedTarget(object $project, object $profile): ?string
+    {
+        $values = [['domain', $this->profileValue($profile, 'domain')]];
+        foreach (method_exists($project, 'databases') ? $project->databases() : [] as $database) {
+            foreach (['name', 'user'] as $field) {
+                if (is_object($database) && method_exists($database, $field)) {
+                    $values[] = ['database '.$field, $this->interpolateDatabaseName(
+                        (string) $database->{$field}(), $this->projectName($project), $this->profileName($profile),
+                    )];
+                }
+            }
+        }
+        foreach ($values as [$setting, $value]) {
+            $variable = $this->unresolvedVariable($value);
+            if ($variable !== null) {
+                return "The Forge {$setting} contains the unresolved environment variable {$variable}.";
+            }
+        }
+
+        return null;
+    }
+
+    private function unresolvedVariable(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/\$\{([A-Z_][A-Z0-9_]*)\}/', $value, $matches) === 1 ? $matches[1] : null;
     }
 
     private function deploymentTimeout(): int
