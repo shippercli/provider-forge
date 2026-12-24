@@ -18,6 +18,11 @@ removed only when the ownership tag is present. Forge API v2 does not expose a
 safe association between server-level databases and sites, so preview cleanup
 does not delete databases automatically.
 
+The provider does not implement `aliases`, `daemons`, `deploy_script`,
+`network_rules`, `nginx_config`, `php_version`, `redirects` or `ssl.force_https`.
+Configure these in Forge. `shipper plan` names any of them present in the
+configuration, and apply leaves them unchanged.
+
 ## Installation
 
 Install the Forge provider from GitHub alongside Shipper CLI 1.0.5 or later
