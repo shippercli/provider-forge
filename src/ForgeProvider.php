@@ -730,10 +730,12 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             if ($this->resourceByCommand($existing, $command) !== null) {
                 continue;
             }
+            $user = method_exists($cron, 'user') ? $cron->user() : 'forge';
             $client->createScheduledJob($serverId, [
                 'name' => (string) $name,
                 'command' => $command,
-                'user' => method_exists($cron, 'user') ? $cron->user() : 'forge',
+                // Shipper CLI fills in "ploi" for every provider when no user is configured.
+                'user' => $user === 'ploi' ? 'forge' : $user,
                 'frequency' => method_exists($cron, 'frequency') ? $cron->frequency() : 'daily',
             ]);
         }

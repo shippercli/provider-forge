@@ -121,6 +121,12 @@ environment after apply confirms the existing database credentials. Forge does
 not expose a safe database-to-site ownership association for automatic cleanup;
 the provider therefore preserves databases on destroy, including adopted ones.
 
+## Scheduled jobs
+
+A `cron` entry without a `user` runs as `forge`. Shipper CLI supplies `ploi` as its
+default user, so the provider treats that value as unset. Set `user` to run the
+job as another account on the server.
+
 ## License
 
 MIT
