@@ -53,6 +53,10 @@ first 20 hexadecimal characters of the SHA-256 hash of the JSON-encoded
 $tag = $prefix.'-'.substr(hash('sha256', json_encode([$projectName, $profileName], JSON_THROW_ON_ERROR)), 0, 20);
 ```
 
+Forge returns tags only as related records, so site inventory reads request
+`include=tags` and match each site's tag references with the included records. A
+reference that cannot be resolved does not count as ownership.
+
 Apply, destroy, and preview cleanup require this exact tag. The old generic
 `shipper-managed` tag is insufficient because it does not establish which
 deployment owns the site. Existing generic-tagged sites fail closed until an

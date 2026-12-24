@@ -8,9 +8,11 @@ use Laravel\Forge\Exceptions\ForbiddenException;
 use ShipperCli\ProviderForge\ForgeApiClient;
 use ShipperCli\ProviderForge\ForgeInventoryClient;
 
-function forgeSuccessClient(array $responses): ForgeApiClient
+function forgeSuccessClient(array $responses, array &$history = []): ForgeApiClient
 {
-    $http = new Client(['http_errors' => false, 'handler' => HandlerStack::create(new MockHandler($responses))]);
+    $stack = HandlerStack::create(new MockHandler($responses));
+    $stack->push(\GuzzleHttp\Middleware::history($history));
+    $http = new Client(['http_errors' => false, 'handler' => $stack]);
     $client = (new ReflectionClass(ForgeApiClient::class))->newInstanceWithoutConstructor();
     (new ReflectionProperty($client, 'forge'))->setValue($client, new ForgeInventoryClient('token', $http));
     (new ReflectionProperty($client, 'organizationSlug'))->setValue($client, 'org');
@@ -47,6 +49,54 @@ it('preserves ownership tags and all site pages through the adapter', function (
     $items = forgeSuccessClient($responses)->sites('7');
     expect(array_column($items, 'id'))->toBe([1, 2])
         ->and(array_column($items, 'tags'))->toBe([['scoped-ownership'], ['scoped-ownership']]);
+});
+
+/** A site page as documented by the Forge SDK: tags are relationships, resolved through "included". */
+function forgeTaggedSitePage(int $id, string $tag, ?string $cursor = null, bool $included = true): Response
+{
+    return new Response(200, [], json_encode([
+        'data' => [[
+            'id' => (string) $id, 'type' => 'sites',
+            'attributes' => ['name' => "site{$id}.example.com"],
+            'relationships' => ['tags' => ['data' => [['id' => (string) (90 + $id), 'type' => 'tags']]]],
+        ]],
+        'included' => $included ? [
+            ['id' => (string) (90 + $id), 'type' => 'servers', 'attributes' => ['name' => 'not-a-tag']],
+            ['id' => (string) (90 + $id), 'type' => 'tags', 'attributes' => ['name' => $tag]],
+        ] : [],
+        'meta' => ['next_cursor' => $cursor],
+    ], JSON_THROW_ON_ERROR));
+}
+
+it('requests and resolves site tag relationships on every page', function (): void {
+    $history = [];
+    $client = forgeSuccessClient([forgeTaggedSitePage(1, 'first-tag', 'next'), forgeTaggedSitePage(2, 'second-tag')], $history);
+
+    expect(array_column($client->sites('7'), 'tags'))->toBe([['first-tag'], ['second-tag']]);
+    foreach ($history as $entry) {
+        parse_str($entry['request']->getUri()->getQuery(), $query);
+        expect($query['include'] ?? null)->toBe('tags');
+    }
+});
+
+it('leaves a site untagged when a tag relationship cannot be resolved', function (): void {
+    expect(forgeSuccessClient([forgeTaggedSitePage(1, 'first-tag', null, false)])->sites('7')[0]['tags'])->toBe([]);
+});
+
+it('destroys a site whose ownership tag is only a relationship', function (): void {
+    $project = new class { public function name(): string { return 'shop'; } };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'site1.example.com' : null; }
+    };
+    $config = ['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'org'];
+    $tag = 'shipper-managed-'.substr(hash('sha256', '["shop","production"]'), 0, 20);
+
+    $owned = new \ShipperCli\ProviderForge\ForgeProvider($config, forgeSuccessClient([forgeTaggedSitePage(1, $tag), new Response(202)]));
+    expect($owned->destroy($project, $profile))->toBeTrue($owned->getLastError());
+    $foreign = new \ShipperCli\ProviderForge\ForgeProvider($config, forgeSuccessClient([forgeTaggedSitePage(1, 'other')]));
+    expect($foreign->destroy($project, $profile))->toBeFalse()
+        ->and($foreign->getLastError())->toContain('not owned');
 });
 
 it('preserves valid active certificate state through the adapter', function (): void {
