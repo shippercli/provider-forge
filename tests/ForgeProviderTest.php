@@ -244,3 +244,46 @@ it('plan blocks an unmarked existing Forge database and discloses exact-scope ad
     expect($plan['blocked'])->toBe(! $consent);
     if ($consent) expect($plan['actions'])->toContain('Adopt existing Forge database: api_production');
 })->with([false, true]);
+
+it('never exposes a malformed stored environment value while planning', function (string $content): void {
+    $client = (new ReflectionClass(\ShipperCli\ProviderForge\ForgeApiClient::class))->newInstanceWithoutConstructor();
+    $tag = 'shipper-managed-'.substr(hash('sha256', '["shop","production"]'), 0, 20);
+    $json = static fn (array $data): \GuzzleHttp\Psr7\Response => new \GuzzleHttp\Psr7\Response(200, [], json_encode($data, JSON_THROW_ON_ERROR));
+    $http = new \GuzzleHttp\Client(['handler' => static function (\Psr\Http\Message\RequestInterface $request) use ($json, $tag, $content) {
+        $path = $request->getUri()->getPath();
+        $response = match (true) {
+            str_ends_with($path, '/environment') => $json(['data' => ['attributes' => ['content' => $content]]]),
+            str_ends_with($path, '/sites') => $json(['data' => [['id' => '55', 'type' => 'sites', 'attributes' => ['name' => 'shop.example.com', 'tags' => [$tag]]]], 'meta' => ['next_cursor' => null]]),
+            str_ends_with($path, '/servers/7') => $json(['data' => ['id' => '7', 'type' => 'servers', 'attributes' => ['name' => 'web', 'database_type' => 'mysql8']]]),
+            default => $json(['data' => [], 'meta' => ['next_cursor' => null]]),
+        };
+
+        return \GuzzleHttp\Promise\Create::promiseFor($response);
+    }]);
+    (new ReflectionProperty($client, 'forge'))->setValue($client, new \ShipperCli\ProviderForge\ForgeInventoryClient('token', $http));
+    (new ReflectionProperty($client, 'organizationSlug'))->setValue($client, 'org');
+    $project = new class {
+        public function name(): string { return 'shop'; }
+        public function databases(): array
+        {
+            return [new class {
+                public function name(): string { return 'shop'; }
+                public function user(): string { return 'shop'; }
+                public function type(): string { return 'mysql'; }
+            }];
+        }
+    };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'shop.example.com' : null; }
+    };
+    $provider = new \ShipperCli\ProviderForge\ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'org'], $client);
+
+    try {
+        $provider->plan($project, $profile);
+        $message = 'no failure';
+    } catch (Throwable $exception) {
+        $message = $exception->getMessage();
+    }
+    expect($message)->toBe('Application environment input is incomplete or malformed.');
+})->with(["APP_KEY=synthetic secret value\n", "APP_KEY=\"synthetic-secret"]);
