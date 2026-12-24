@@ -138,7 +138,46 @@ final class ForgeInventoryClient extends Forge
         }
         if ($body === '') return null;
         $decoded = json_decode($body, true);
+        if (is_array($decoded) && \strtoupper($verb) === 'GET'
+            && \preg_match('#\Aorgs/[^/]+/servers/[0-9]+/sites\z#', $uri) === 1) {
+            return $this->withSiteTags($decoded);
+        }
         return $decoded === null ? $body : $decoded;
+    }
+
+    /**
+     * Site tags are JSON API relationships whose names appear only in the page's "included" records.
+     * The SDK drops those for collections, so copy the names to the attributes the adapter reads.
+     *
+     * @param array<string, mixed> $page
+     * @return array<string, mixed>
+     */
+    private function withSiteTags(array $page): array
+    {
+        $names = [];
+        foreach (is_array($page['included'] ?? null) ? $page['included'] : [] as $record) {
+            $name = is_array($record) ? ($record['attributes']['name'] ?? null) : null;
+            $id = is_array($record) ? $this->resourceId($record['id'] ?? null) : null;
+            if (($record['type'] ?? null) === 'tags' && $id !== null && is_string($name)) {
+                $names[$id] = $name;
+            }
+        }
+        foreach ($page['data'] as $index => $site) {
+            $pointers = $site['relationships']['tags']['data'] ?? null;
+            if (! is_array($pointers)) {
+                continue;
+            }
+            $tags = is_array($site['attributes']['tags'] ?? null) ? $site['attributes']['tags'] : [];
+            foreach ($pointers as $pointer) {
+                $id = is_array($pointer) && ($pointer['type'] ?? null) === 'tags' ? $this->resourceId($pointer['id'] ?? null) : null;
+                if ($id !== null && isset($names[$id])) {
+                    $tags[] = $names[$id];
+                }
+            }
+            $page['data'][$index]['attributes']['tags'] = $tags;
+        }
+
+        return $page;
     }
 
     public function get(string $uri, array $query = []): mixed

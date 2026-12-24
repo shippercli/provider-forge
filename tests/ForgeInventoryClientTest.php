@@ -89,3 +89,19 @@ it('redacts underlying transport failure details', function (): void {
         'Forge API transport failed; check connectivity, TLS, and timeout settings.',
     );
 });
+
+it('copies resolvable site tags from included records', function (array $page, array $expected): void {
+    $page += ['meta' => ['next_cursor' => null]];
+    $http = new Client(['handler' => HandlerStack::create(new MockHandler([new Response(200, [], json_encode($page, JSON_THROW_ON_ERROR))]))]);
+    $sites = iterator_to_array((new ForgeInventoryClient('token', $http))->serverSites('org', 7, ['include' => 'tags'])->lazy());
+
+    expect(array_map(static fn (object $site): array => $site->attributes['tags'] ?? [], $sites))->toBe([$expected]);
+})->with([
+    'resolved relationship' => [[
+        'data' => [['id' => '1', 'type' => 'sites', 'attributes' => ['name' => 'shop.example.com'], 'relationships' => ['tags' => ['data' => [['id' => '9', 'type' => 'tags'], ['id' => '10', 'type' => 'tags']]]]]],
+        'included' => [['id' => '9', 'type' => 'tags', 'attributes' => ['name' => 'owned']], ['id' => '10', 'type' => 'servers', 'attributes' => ['name' => 'not-a-tag']]],
+    ], ['owned']],
+    'no relationship' => [[
+        'data' => [['id' => '1', 'type' => 'sites', 'attributes' => ['name' => 'shop.example.com']]],
+    ], []],
+]);

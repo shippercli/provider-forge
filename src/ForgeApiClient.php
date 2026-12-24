@@ -29,7 +29,7 @@ final class ForgeApiClient implements ForgeCapabilitiesClientInterface
         $sites = [];
         $ids = [];
         $names = [];
-        foreach ($this->iterable($this->forge->serverSites($this->organizationSlug, (int) $serverId)) as $site) {
+        foreach ($this->iterable($this->forge->serverSites($this->organizationSlug, (int) $serverId, ['include' => 'tags'])) as $site) {
             $data = $this->siteData($site);
             $id = (int) $data['id'];
             $name = \strtolower($data['name']);
