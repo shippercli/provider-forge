@@ -318,17 +318,18 @@ final class ForgeApiClient implements ForgeCapabilitiesClientInterface
     /** @return array<string, string> */
     private function parseEnvironment(string $content): array
     {
+        $probe = '__SHIPPER_ENV_END_'.bin2hex(random_bytes(16));
         try {
-            $probe = '__SHIPPER_ENV_END_'.bin2hex(random_bytes(16));
             $parsed = \Dotenv\Dotenv::parse($content."\n".$probe."=1\n");
-            if (($parsed[$probe] ?? null) !== '1') {
-                throw new RuntimeException('Incomplete environment.');
-            }
-            unset($parsed[$probe]);
-            return $parsed;
-        } catch (\Throwable) {
+        } catch (\Dotenv\Exception\ExceptionInterface) {
+            $parsed = [];
+        }
+        if (($parsed[$probe] ?? null) !== '1') {
             throw new RuntimeException('Cannot parse the existing Forge site environment before updating it.');
         }
+        unset($parsed[$probe]);
+
+        return $parsed;
 
     }
 
