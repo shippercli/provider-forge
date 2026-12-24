@@ -42,6 +42,11 @@ Configure `api_token`, `organization_slug`, and `server_id`, plus
 `ownership_tag`. The default ownership tag is `shipper-managed`; do not remove
 it from a Shipper-managed site if cleanup is required.
 
+Every `${VARIABLE}` in the provider credentials must be set, and `server_id` must
+be a positive integer. An unresolved variable in the domain, a database name or a
+database user blocks plan and apply before any Forge request; `shipper validate`
+accepts it because it also checks preview profiles outside pull request jobs.
+
 ## Site ownership scope
 
 New sites receive a project/profile-scoped ownership tag. The tag is the
