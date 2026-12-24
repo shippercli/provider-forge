@@ -12,8 +12,8 @@
     "SSL Certificates (Let's Encrypt)",
     "Database Management",
     "Queue Workers",
-    "Git Deployment",
-    "Daemon Commands"
+    "Scheduled Jobs",
+    "Git Deployment"
   ],
   "config": {
     "provider": "forge",

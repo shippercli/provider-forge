@@ -177,6 +177,11 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         }
 
         $actions[] = 'Deploy site via Forge API';
+        $note = 'Forge API v2 deploys the source already configured on the Forge site; Shipper does not mutate repository or branch settings.';
+        $ignored = $this->ignoredSettings($project, $profile);
+        if ($ignored !== []) {
+            $note .= ' Not applied by the Forge provider: '.implode(', ', $ignored).'.';
+        }
 
         return [
             'provider' => $this->getName(),
@@ -187,7 +192,7 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             'domain' => $domain,
             'blocked' => false,
             'actions' => $actions,
-            'note' => 'Forge API v2 deploys the source already configured on the Forge site; Shipper does not mutate repository or branch settings.',
+            'note' => $note,
         ];
     }
 
@@ -378,6 +383,25 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             (string) $this->config['api_token'],
             deploymentTimeout: $this->deploymentTimeout(),
         );
+    }
+
+    /** @return list<string> Configured Shipper settings this provider does not implement. */
+    private function ignoredSettings(object $project, object $profile): array
+    {
+        $configured = static fn (object $source, string $method): bool => method_exists($source, $method)
+            && ! in_array($source->{$method}(), [null, '', []], true);
+        $ssl = method_exists($project, 'ssl') ? $project->ssl() : null;
+
+        return array_keys(array_filter([
+            'aliases' => $configured($profile, 'aliases'),
+            'daemons' => $configured($project, 'daemons'),
+            'deploy_script' => $configured($project, 'deployScript') || $configured($profile, 'deployScript'),
+            'network_rules' => $configured($project, 'networkRules'),
+            'nginx_config' => $configured($project, 'nginxConfig'),
+            'php_version' => $configured($project, 'phpVersion'),
+            'redirects' => $configured($project, 'redirects'),
+            'ssl.force_https' => is_object($ssl) && method_exists($ssl, 'forceHttps') && $ssl->forceHttps(),
+        ]));
     }
 
     private function forgeCapabilitiesClient(): ForgeCapabilitiesClientInterface
