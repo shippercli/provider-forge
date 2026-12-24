@@ -745,7 +745,7 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             return;
         }
         $domains = $client->domains($serverId, $siteId);
-        $siteDomain = $this->resourceByName($domains, $domain);
+        $siteDomain = $this->domainByName($domains, $domain);
         if ($siteDomain === null) {
             $siteDomain = $client->createDomain($serverId, $siteId, ['name' => $domain]);
         }
@@ -802,11 +802,25 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
     /** @return array<string, mixed>|null */
     private function findSite(string $serverId, string $domain): ?array
     {
-        foreach ($this->forgeClient()->sites($serverId) as $site) {
-            if (($site['name'] ?? null) === $domain || ($site['domain'] ?? null) === $domain) {
-                return $site;
+        return $this->domainByName($this->forgeClient()->sites($serverId), $domain);
+    }
+
+    /**
+     * Host names are case-insensitive, and site creation accepts a confirmed domain in another letter case.
+     *
+     * @param array<array-key, array<string, mixed>> $resources
+     * @return array<string, mixed>|null
+     */
+    private function domainByName(array $resources, string $domain): ?array
+    {
+        foreach ($resources as $resource) {
+            foreach (['name', 'domain'] as $field) {
+                if (is_string($resource[$field] ?? null) && strcasecmp($resource[$field], $domain) === 0) {
+                    return $resource;
+                }
             }
         }
+
         return null;
     }
 
