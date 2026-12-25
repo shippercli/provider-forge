@@ -162,6 +162,7 @@ function forgeReconciliationClient(): \ShipperCli\ProviderForge\ForgeCapabilitie
         public array $names = [1 => 'main', 2 => 'old', 3 => 'shared', 4 => 'foreign'];
         public array $variables = ['DB_HOST' => '127.0.0.1', 'DB_DATABASE' => 'main', 'DB_USERNAME' => 'api', 'DB_PASSWORD' => 'secret'];
         public bool $failDelete = false;
+        public bool $failEnvironment = false;
 
         public function __construct() {
             foreach (['main' => 'created', 'old' => 'created', 'shared' => 'adopted'] as $name => $state) {
@@ -181,7 +182,7 @@ function forgeReconciliationClient(): \ShipperCli\ProviderForge\ForgeCapabilitie
             $this->calls[] = 'delete '.$this->names[(int) $databaseId];
             unset($this->names[(int) $databaseId]);
         }
-        public function environment(string $serverId, string $siteId): string { return implode("\n", array_map(static fn (string $key, string $value): string => $key.'='.$value, array_keys($this->variables), $this->variables)); }
+        public function environment(string $serverId, string $siteId): string { if ($this->failEnvironment) throw new RuntimeException('synthetic unreadable environment'); return implode("\n", array_map(static fn (string $key, string $value): string => $key.'='.$value, array_keys($this->variables), $this->variables)); }
         public function updateEnvironment(string $serverId, string $siteId, array $variables): void { $this->variables = [...$this->variables, ...$variables]; }
         public function domains(string $serverId, string $siteId): array { return []; }
         public function createDomain(string $serverId, string $siteId, array $payload): array { return []; }
@@ -277,6 +278,23 @@ it('destroys declared Shipper-created databases before the site and keeps the re
     expect($provider->destroy($project, $profile))->toBeTrue($provider->getLastError())
         ->and($client->calls)->toBe(['delete main', ...($reconcile ? ['delete old'] : []), 'delete site']);
 })->with([false, true]);
+
+it('destroys a site without declared databases without reading its environment', function (): void {
+    $client = forgeReconciliationClient();
+    $client->failEnvironment = true;
+    $project = new class { public function name(): string { return 'api'; } };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'example.test' : null; }
+    };
+    $config = ['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper'];
+
+    expect((new ForgeProvider([...$config, 'reconcile_databases' => true], $client))->destroy($project, $profile))->toBeFalse()
+        ->and($client->calls)->toBe([]);
+    $provider = new ForgeProvider($config, $client);
+    expect($provider->destroy($project, $profile))->toBeTrue($provider->getLastError())
+        ->and($client->calls)->toBe(['delete site']);
+});
 
 it('refuses generic or differently scoped ownership tags across mutation paths', function (string $tag): void {
     $client = $this->createMock(\ShipperCli\ProviderForge\ForgeClientInterface::class);

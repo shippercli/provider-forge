@@ -641,15 +641,18 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         if (! $client instanceof ForgeCapabilitiesClientInterface) {
             return [];
         }
+        $declaredNames = [];
+        foreach (method_exists($project, 'databases') ? $project->databases() : [] as $database) {
+            $declaredNames[] = $this->interpolateDatabaseName($database->name(), $this->projectName($project), $this->profileName($profile));
+        }
+        if ($declared && $declaredNames === []) {
+            return [];
+        }
         $content = $client->environment($this->getServerId(), $siteId);
         if (! \str_contains($content, 'SHIPPERCLI_DATABASE_')) {
             return [];
         }
         $environment = $this->parseCompleteEnvironment($content);
-        $declaredNames = [];
-        foreach (method_exists($project, 'databases') ? $project->databases() : [] as $database) {
-            $declaredNames[] = $this->interpolateDatabaseName($database->name(), $this->projectName($project), $this->profileName($profile));
-        }
         $created = [];
         foreach ($client->databases($this->getServerId()) as $database) {
             $name = $database['name'];
