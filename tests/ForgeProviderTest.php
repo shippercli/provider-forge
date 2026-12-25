@@ -172,7 +172,7 @@ function forgeReconciliationClient(): \ShipperCli\ProviderForge\ForgeCapabilitie
         public function sites(string $serverId): array { return [['id' => 12, 'name' => 'example.test', 'tags' => ['shipper-managed-'.substr(hash('sha256', json_encode(['api', 'production'], JSON_THROW_ON_ERROR)), 0, 20)]]]; }
         public function createSite(string $serverId, array $payload): array { throw new LogicException('Unexpected site'); }
         public function deploy(string $serverId, string $siteId): void { $this->calls[] = 'deploy'; }
-        public function deleteSite(string $serverId, string $siteId): void {}
+        public function deleteSite(string $serverId, string $siteId): void { $this->calls[] = 'delete site'; }
         public function serverDatabaseType(string $serverId): string { return 'mysql84'; }
         public function databases(string $serverId): array { return array_map(static fn (int $id, string $name): array => ['id' => $id, 'name' => $name], array_keys($this->names), $this->names); }
         public function createDatabase(string $serverId, array $payload): array { $this->names[9] = $payload['name']; return ['id' => 9, 'name' => $payload['name']]; }
@@ -250,6 +250,33 @@ it('keeps the ownership marker when an undeclared database cannot be deleted', f
     $invalid = new ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper', 'reconcile_databases' => 'yes'], $client);
     expect($invalid->validate($project, $profile))->toContain('Forge reconcile_databases must be true or false');
 });
+
+it('destroys declared Shipper-created databases before the site and keeps the rest', function (bool $reconcile): void {
+    $client = forgeReconciliationClient();
+    $project = new class {
+        public function name(): string { return 'api'; }
+        public function databases(): array {
+            return array_map(static fn (string $name): object => new class($name) {
+                public function __construct(private string $name) {}
+                public function name(): string { return $this->name; }
+            }, ['main', 'shared', 'foreign']);
+        }
+    };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'example.test' : null; }
+    };
+    $provider = new ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper', 'reconcile_databases' => $reconcile], $client);
+
+    $client->failDelete = true;
+    expect($provider->destroy($project, $profile))->toBeFalse()
+        ->and($provider->getLastError())->toContain('site was kept', 'synthetic refusal')
+        ->and($client->calls)->toBe([]);
+
+    $client->failDelete = false;
+    expect($provider->destroy($project, $profile))->toBeTrue($provider->getLastError())
+        ->and($client->calls)->toBe(['delete main', ...($reconcile ? ['delete old'] : []), 'delete site']);
+})->with([false, true]);
 
 it('refuses generic or differently scoped ownership tags across mutation paths', function (string $tag): void {
     $client = $this->createMock(\ShipperCli\ProviderForge\ForgeClientInterface::class);

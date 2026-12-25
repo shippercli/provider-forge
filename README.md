@@ -117,9 +117,16 @@ Exact-scope adoption can retain that username when it matches the stored
 connection settings.
 
 The read-only plan names each adoption. The marker is persisted in the site
-environment after apply confirms the existing database credentials. Forge does
-not expose a safe database-to-site ownership association for automatic cleanup;
-the provider therefore preserves databases on destroy, including adopted ones.
+environment after apply confirms the existing database credentials.
+
+`shipper destroy` deletes the declared databases that Shipper created for that
+project and profile, together with their data, before it deletes the site. It
+keeps adopted databases and databases without a lifecycle marker. It also keeps
+databases that are no longer declared unless `reconcile_databases: true` is set.
+If a database cannot be deleted, the site is kept so that destroy can be retried.
+Forge does not report which sites use a database, so check that no other site
+needs it, and back up any data you want to keep. Database users stay on the
+server. Orphan-preview cleanup keeps all databases.
 
 ## License
 

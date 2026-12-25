@@ -147,7 +147,7 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         $undeclaredDatabases = [];
         if ($blocked === null && $site !== null) {
             try {
-                $undeclaredDatabases = $this->undeclaredDatabases($project, $profile, (string) $this->siteId($site));
+                $undeclaredDatabases = $this->createdDatabases($project, $profile, (string) $this->siteId($site), declared: false);
             } catch (Throwable) {
                 $blocked = 'Unable to determine which Shipper-created Forge databases are no longer declared. Check API access and the site environment.';
             }
@@ -276,6 +276,13 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             if ($siteId === null) {
                 throw new RuntimeException('Forge returned a site without an ID');
             }
+            // The ownership markers are stored with the site, so a failed deletion must leave it in place for a retry.
+            $this->deleteDatabases(
+                $this->createdDatabases($project, $profile, $siteId, declared: true)
+                    + ($this->reconcilesDatabases() ? $this->createdDatabases($project, $profile, $siteId, declared: false) : []),
+                $siteId,
+                'The site was kept because removing the Forge database %s failed: ',
+            );
             $this->forgeClient()->deleteSite($this->getServerId(), $siteId);
             $this->lastError = '';
             return true;
@@ -624,11 +631,11 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
     }
 
     /**
-     * Databases that Shipper created for this deployment and that are no longer declared, as ID => name.
+     * Databases that Shipper created for this deployment, either still declared or no longer declared, as ID => name.
      *
      * @return array<int, string>
      */
-    private function undeclaredDatabases(object $project, object $profile, string $siteId): array
+    private function createdDatabases(object $project, object $profile, string $siteId, bool $declared): array
     {
         $client = $this->forgeClient();
         if (! $client instanceof ForgeCapabilitiesClientInterface) {
@@ -639,19 +646,19 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             return [];
         }
         $environment = $this->parseCompleteEnvironment($content);
-        $declared = [];
+        $declaredNames = [];
         foreach (method_exists($project, 'databases') ? $project->databases() : [] as $database) {
-            $declared[] = $this->interpolateDatabaseName($database->name(), $this->projectName($project), $this->profileName($profile));
+            $declaredNames[] = $this->interpolateDatabaseName($database->name(), $this->projectName($project), $this->profileName($profile));
         }
-        $undeclared = [];
+        $created = [];
         foreach ($client->databases($this->getServerId()) as $database) {
             $name = $database['name'];
-            if (! \in_array($name, $declared, true) && $this->hasDatabaseOwnership($environment, $project, $profile, $name, 'created')) {
-                $undeclared[(int) $database['id']] = $name;
+            if (\in_array($name, $declaredNames, true) === $declared && $this->hasDatabaseOwnership($environment, $project, $profile, $name, 'created')) {
+                $created[(int) $database['id']] = $name;
             }
         }
 
-        return $undeclared;
+        return $created;
     }
 
     /** Runs after a successful deployment, when the application no longer uses the previous connection. */
@@ -660,14 +667,24 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         if (! $this->reconcilesDatabases()) {
             return;
         }
-        $client = $this->forgeCapabilitiesClient();
-        foreach ($this->undeclaredDatabases($project, $profile, $siteId) as $id => $name) {
+        $this->deleteDatabases(
+            $this->createdDatabases($project, $profile, $siteId, declared: false),
+            $siteId,
+            'The deployment finished, but removing the undeclared Forge database %s failed: ',
+        );
+    }
+
+    /** @param array<int, string> $databases */
+    private function deleteDatabases(array $databases, string $siteId, string $failure): void
+    {
+        foreach ($databases as $id => $name) {
+            $client = $this->forgeCapabilitiesClient();
             try {
                 $client->deleteDatabase($this->getServerId(), (string) $id);
                 // A database created later under this name must not count as Shipper-created.
                 $client->updateEnvironment($this->getServerId(), $siteId, [$this->databaseOwnershipKey($name) => '']);
             } catch (Throwable $exception) {
-                throw new RuntimeException("The deployment finished, but removing the undeclared Forge database {$name} failed: ".$exception->getMessage(), previous: $exception);
+                throw new RuntimeException(\sprintf($failure, $name).$exception->getMessage(), previous: $exception);
             }
         }
     }
