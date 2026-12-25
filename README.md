@@ -227,6 +227,24 @@ file is rejected even if valid credentials appear earlier; phpdotenv otherwise
 silently drops that unfinished value. Complete multiline passwords remain
 supported. The internal completeness probe is removed from parsed values.
 
+### Databases that are no longer declared
+
+A database that is removed from the configuration, or renamed, is kept with its
+data. Set `reconcile_databases: true` in the provider configuration to let apply
+delete it after a successful deployment:
+
+```yaml
+providers:
+  forge:
+    reconcile_databases: true
+```
+
+`plan` lists every undeclared database and whether it is kept or deleted. Only
+databases that Shipper created for this exact project and profile qualify; adopted
+and unmarked databases are always kept. Forge does not report which sites use a
+database, so check that no other site uses it before enabling the option. The
+database user is not removed.
+
 ### Database engine selection
 
 Forge's published OpenAPI `CreateDatabaseRequest` supports `name`, `user`,

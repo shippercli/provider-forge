@@ -154,6 +154,103 @@ it('applies configured Forge capabilities through the extended client', function
         ->and(array_column($client->calls, 0))->toContain('database', 'environment', 'worker', 'cron', 'certificate', 'deploy');
 });
 
+/** An in-memory Forge site that owns "old", adopted "shared", and shares its server with unmarked "foreign". */
+function forgeReconciliationClient(): \ShipperCli\ProviderForge\ForgeCapabilitiesClientInterface
+{
+    return new class implements \ShipperCli\ProviderForge\ForgeCapabilitiesClientInterface {
+        public array $calls = [];
+        public array $names = [1 => 'main', 2 => 'old', 3 => 'shared', 4 => 'foreign'];
+        public array $variables = ['DB_HOST' => '127.0.0.1', 'DB_DATABASE' => 'main', 'DB_USERNAME' => 'api', 'DB_PASSWORD' => 'secret'];
+        public bool $failDelete = false;
+
+        public function __construct() {
+            foreach (['main' => 'created', 'old' => 'created', 'shared' => 'adopted'] as $name => $state) {
+                $this->variables[$this->key($name)] = $state.':'.hash('sha256', json_encode(['api', 'production', $name], JSON_THROW_ON_ERROR));
+            }
+        }
+        public function key(string $name): string { return 'SHIPPERCLI_DATABASE_'.strtoupper(substr(hash('sha256', $name), 0, 24)); }
+        public function sites(string $serverId): array { return [['id' => 12, 'name' => 'example.test', 'tags' => ['shipper-managed-'.substr(hash('sha256', json_encode(['api', 'production'], JSON_THROW_ON_ERROR)), 0, 20)]]]; }
+        public function createSite(string $serverId, array $payload): array { throw new LogicException('Unexpected site'); }
+        public function deploy(string $serverId, string $siteId): void { $this->calls[] = 'deploy'; }
+        public function deleteSite(string $serverId, string $siteId): void {}
+        public function serverDatabaseType(string $serverId): string { return 'mysql84'; }
+        public function databases(string $serverId): array { return array_map(static fn (int $id, string $name): array => ['id' => $id, 'name' => $name], array_keys($this->names), $this->names); }
+        public function createDatabase(string $serverId, array $payload): array { $this->names[9] = $payload['name']; return ['id' => 9, 'name' => $payload['name']]; }
+        public function deleteDatabase(string $serverId, string $databaseId): void {
+            if ($this->failDelete) throw new RuntimeException('synthetic refusal');
+            $this->calls[] = 'delete '.$this->names[(int) $databaseId];
+            unset($this->names[(int) $databaseId]);
+        }
+        public function environment(string $serverId, string $siteId): string { return implode("\n", array_map(static fn (string $key, string $value): string => $key.'='.$value, array_keys($this->variables), $this->variables)); }
+        public function updateEnvironment(string $serverId, string $siteId, array $variables): void { $this->variables = [...$this->variables, ...$variables]; }
+        public function domains(string $serverId, string $siteId): array { return []; }
+        public function createDomain(string $serverId, string $siteId, array $payload): array { return []; }
+        public function createCertificate(string $serverId, string $siteId, string $domainId, array $payload): void {}
+        public function activeCertificate(string $serverId, string $siteId, string $domainId): ?array { return null; }
+        public function backgroundProcesses(string $serverId): array { return []; }
+        public function createBackgroundProcess(string $serverId, array $payload): array { return []; }
+        public function scheduledJobs(string $serverId): array { return []; }
+        public function createScheduledJob(string $serverId, array $payload): array { return []; }
+        public function status(string $serverId, string $siteId): array { return []; }
+        public function applicationLog(string $serverId, string $siteId): string { return ''; }
+    };
+}
+
+it('deletes undeclared Shipper-created databases only when opted in', function (bool $reconcile, bool $declared): void {
+    $client = forgeReconciliationClient();
+    $project = new class($declared) {
+        public function __construct(private bool $declared) {}
+        public function name(): string { return 'api'; }
+        public function databases(): array { return $this->declared ? [new class {
+            public function name(): string { return 'main'; }
+            public function user(): string { return 'api'; }
+        }] : []; }
+    };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'example.test' : null; }
+    };
+    $provider = new ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper', 'reconcile_databases' => $reconcile], $client);
+    $undeclared = $declared ? ['old'] : ['main', 'old'];
+
+    $actions = $provider->plan($project, $profile)['actions'];
+    expect(array_values(array_filter($actions, static fn (string $action): bool => str_contains($action, 'no longer declared'))))->toBe(array_map(
+        static fn (string $name): string => $reconcile
+            ? 'Delete database and its data, no longer declared: '.$name
+            : 'Keep database, no longer declared: '.$name.' (set reconcile_databases: true to delete it)',
+        $undeclared,
+    ));
+    expect($client->calls)->toBe([]);
+
+    expect($provider->apply($project, $profile))->toBeTrue($provider->getLastError())
+        ->and($client->calls)->toBe(['deploy', ...($reconcile ? array_map(static fn (string $name): string => 'delete '.$name, $undeclared) : [])])
+        ->and($client->variables[$client->key('old')] === '')->toBe($reconcile);
+
+    // A database recreated by hand under the old name is not Shipper's to delete.
+    $client->names[2] = 'old';
+    $client->calls = [];
+    expect($provider->apply($project, $profile))->toBeTrue($provider->getLastError())
+        ->and($client->calls)->toBe(['deploy']);
+})->with([[false, true], [true, true], [false, false], [true, false]]);
+
+it('keeps the ownership marker when an undeclared database cannot be deleted', function (): void {
+    $client = forgeReconciliationClient();
+    $client->failDelete = true;
+    $project = new class { public function name(): string { return 'api'; } };
+    $profile = new class {
+        public function name(): string { return 'production'; }
+        public function get(string $key): mixed { return $key === 'domain' ? 'example.test' : null; }
+    };
+    $provider = new ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper', 'reconcile_databases' => true], $client);
+
+    expect($provider->apply($project, $profile))->toBeFalse()
+        ->and($provider->getLastError())->toContain('deployment finished', 'synthetic refusal')
+        ->and($client->variables[$client->key('main')])->toStartWith('created:');
+
+    $invalid = new ForgeProvider(['api_token' => 'token', 'server_id' => 7, 'organization_slug' => 'shipper', 'reconcile_databases' => 'yes'], $client);
+    expect($invalid->validate($project, $profile))->toContain('Forge reconcile_databases must be true or false');
+});
+
 it('refuses generic or differently scoped ownership tags across mutation paths', function (string $tag): void {
     $client = $this->createMock(\ShipperCli\ProviderForge\ForgeClientInterface::class);
     $client->method('sites')->willReturn([['id' => 12, 'name' => 'example.test', 'tags' => [$tag]]]);

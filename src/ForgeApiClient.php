@@ -120,6 +120,15 @@ final class ForgeApiClient implements ForgeCapabilitiesClientInterface
     public function deleteDatabase(string $serverId, string $databaseId): void
     {
         $this->forge->deleteDatabase($this->organizationSlug, (int) $serverId, (int) $databaseId);
+
+        // Forge removes the database in the background after accepting the request.
+        $deadline = hrtime(true) / 1_000_000_000 + $this->deploymentTimeout;
+        while (in_array((int) $databaseId, array_map('intval', array_column($this->databases($serverId), 'id')), true)) {
+            if (hrtime(true) / 1_000_000_000 >= $deadline) {
+                throw new RuntimeException('Forge has not confirmed the database deletion; check the server before retrying.');
+            }
+            usleep($this->deploymentPollMilliseconds * 1000);
+        }
     }
 
     public function updateEnvironment(string $serverId, string $siteId, array $variables): void
