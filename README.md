@@ -117,9 +117,16 @@ Exact-scope adoption can retain that username when it matches the stored
 connection settings.
 
 The read-only plan names each adoption. The marker is persisted in the site
-environment after apply confirms the existing database credentials. Forge does
-not expose a safe database-to-site ownership association for automatic cleanup;
-the provider therefore preserves databases on destroy, including adopted ones.
+environment after apply confirms the existing database credentials.
+
+`shipper destroy` deletes the declared databases that Shipper created for that
+project and profile, together with their data, before it deletes the site. It
+keeps adopted databases and databases without a lifecycle marker. It also keeps
+databases that are no longer declared unless `reconcile_databases: true` is set.
+If a database cannot be deleted, the site is kept so that destroy can be retried.
+Forge does not report which sites use a database, so check that no other site
+needs it, and back up any data you want to keep. Database users stay on the
+server. Orphan-preview cleanup keeps all databases.
 
 ## License
 
@@ -226,6 +233,24 @@ credentials are trusted. An unfinished double-quoted value at the end of the
 file is rejected even if valid credentials appear earlier; phpdotenv otherwise
 silently drops that unfinished value. Complete multiline passwords remain
 supported. The internal completeness probe is removed from parsed values.
+
+### Databases that are no longer declared
+
+A database that is removed from the configuration, or renamed, is kept with its
+data. Set `reconcile_databases: true` in the provider configuration to let apply
+delete it after a successful deployment:
+
+```yaml
+providers:
+  forge:
+    reconcile_databases: true
+```
+
+`plan` lists every undeclared database and whether it is kept or deleted. Only
+databases that Shipper created for this exact project and profile qualify; adopted
+and unmarked databases are always kept. Forge does not report which sites use a
+database, so check that no other site uses it before enabling the option. The
+database user is not removed.
 
 ### Database engine selection
 

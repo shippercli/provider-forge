@@ -77,6 +77,9 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
         if (! is_string($domain) || $domain === '') {
             $errors[] = 'Domain is required for profile';
         }
+        if (\array_key_exists('reconcile_databases', $this->config) && ! \is_bool($this->config['reconcile_databases'])) {
+            $errors[] = 'Forge reconcile_databases must be true or false';
+        }
 
         return $errors;
     }
@@ -141,6 +144,15 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             }
         }
 
+        $undeclaredDatabases = [];
+        if ($blocked === null && $site !== null) {
+            try {
+                $undeclaredDatabases = $this->createdDatabases($project, $profile, (string) $this->siteId($site), declared: false);
+            } catch (Throwable) {
+                $blocked = 'Unable to determine which Shipper-created Forge databases are no longer declared. Check API access and the site environment.';
+            }
+        }
+
         if ($blocked !== null) {
             return [
                 'provider' => $this->getName(), 'project' => $projectName,
@@ -154,6 +166,12 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
 
         if (method_exists($project, 'environment') || method_exists($profile, 'environment')) {
             $actions[] = 'Merge environment variables into the Forge site environment';
+        }
+
+        foreach ($undeclaredDatabases as $name) {
+            $actions[] = $this->reconcilesDatabases()
+                ? 'Delete database and its data, no longer declared: '.$name
+                : 'Keep database, no longer declared: '.$name.' (set reconcile_databases: true to delete it)';
         }
 
         if (method_exists($project, 'queues')) {
@@ -228,6 +246,7 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             }
             $this->applyCapabilities($project, $profile, $serverId, $siteId, $domain);
             $this->forgeClient()->deploy($serverId, $siteId);
+            $this->deleteUndeclaredDatabases($project, $profile, $siteId);
             $this->lastError = '';
             return true;
         } catch (Throwable $exception) {
@@ -257,6 +276,13 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             if ($siteId === null) {
                 throw new RuntimeException('Forge returned a site without an ID');
             }
+            // The ownership markers are stored with the site, so a failed deletion must leave it in place for a retry.
+            $this->deleteDatabases(
+                $this->createdDatabases($project, $profile, $siteId, declared: true)
+                    + ($this->reconcilesDatabases() ? $this->createdDatabases($project, $profile, $siteId, declared: false) : []),
+                $siteId,
+                'The site was kept because removing the Forge database %s failed: ',
+            );
             $this->forgeClient()->deleteSite($this->getServerId(), $siteId);
             $this->lastError = '';
             return true;
@@ -595,6 +621,73 @@ final class ForgeProvider implements DeploymentLogsProviderInterface, Deployment
             if ($siteId !== '') {
                 $existing[] = ['name' => $name];
                 $client->updateEnvironment($this->getServerId(), $siteId, [...$this->generatedEnvironment, $pendingKey => '']);
+            }
+        }
+    }
+
+    private function reconcilesDatabases(): bool
+    {
+        return ($this->config['reconcile_databases'] ?? false) === true;
+    }
+
+    /**
+     * Databases that Shipper created for this deployment, either still declared or no longer declared, as ID => name.
+     *
+     * @return array<int, string>
+     */
+    private function createdDatabases(object $project, object $profile, string $siteId, bool $declared): array
+    {
+        $client = $this->forgeClient();
+        if (! $client instanceof ForgeCapabilitiesClientInterface) {
+            return [];
+        }
+        $declaredNames = [];
+        foreach (method_exists($project, 'databases') ? $project->databases() : [] as $database) {
+            $declaredNames[] = $this->interpolateDatabaseName($database->name(), $this->projectName($project), $this->profileName($profile));
+        }
+        if ($declared && $declaredNames === []) {
+            return [];
+        }
+        $content = $client->environment($this->getServerId(), $siteId);
+        if (! \str_contains($content, 'SHIPPERCLI_DATABASE_')) {
+            return [];
+        }
+        $environment = $this->parseCompleteEnvironment($content);
+        $created = [];
+        foreach ($client->databases($this->getServerId()) as $database) {
+            $name = $database['name'];
+            if (\in_array($name, $declaredNames, true) === $declared && $this->hasDatabaseOwnership($environment, $project, $profile, $name, 'created')) {
+                $created[(int) $database['id']] = $name;
+            }
+        }
+
+        return $created;
+    }
+
+    /** Runs after a successful deployment, when the application no longer uses the previous connection. */
+    private function deleteUndeclaredDatabases(object $project, object $profile, string $siteId): void
+    {
+        if (! $this->reconcilesDatabases()) {
+            return;
+        }
+        $this->deleteDatabases(
+            $this->createdDatabases($project, $profile, $siteId, declared: false),
+            $siteId,
+            'The deployment finished, but removing the undeclared Forge database %s failed: ',
+        );
+    }
+
+    /** @param array<int, string> $databases */
+    private function deleteDatabases(array $databases, string $siteId, string $failure): void
+    {
+        foreach ($databases as $id => $name) {
+            $client = $this->forgeCapabilitiesClient();
+            try {
+                $client->deleteDatabase($this->getServerId(), (string) $id);
+                // A database created later under this name must not count as Shipper-created.
+                $client->updateEnvironment($this->getServerId(), $siteId, [$this->databaseOwnershipKey($name) => '']);
+            } catch (Throwable $exception) {
+                throw new RuntimeException(\sprintf($failure, $name).$exception->getMessage(), previous: $exception);
             }
         }
     }

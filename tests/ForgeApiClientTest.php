@@ -316,3 +316,18 @@ it('accepts explicit empty collections and valid site identities', function (): 
     $data = (new ReflectionMethod($client, 'siteData'))->invoke($client, (object) ['id' => 12, 'name' => 'example.test']);
     expect($data['id'])->toBe(12)->and($data['name'])->toBe('example.test');
 });
+
+it('waits until Forge has removed a deleted database and reports one that remains', function (): void {
+    $inventory = static fn (int ...$ids): Response => new Response(200, [], json_encode(['data' => array_map(
+        static fn (int $id): array => ['id' => (string) $id, 'type' => 'databaseSchemas', 'attributes' => ['name' => 'db_'.$id]],
+        $ids,
+    ), 'meta' => ['next_cursor' => null]]));
+    $client = forgeSuccessClient([new Response(202), $inventory(9, 10), $inventory(10)]);
+    (new ReflectionProperty($client, 'deploymentPollMilliseconds'))->setValue($client, 0);
+    $client->deleteDatabase('7', '9');
+
+    $client = forgeSuccessClient([new Response(202), ...array_fill(0, 3, $inventory(9))]);
+    (new ReflectionProperty($client, 'deploymentPollMilliseconds'))->setValue($client, 600);
+    (new ReflectionProperty($client, 'deploymentTimeout'))->setValue($client, 1);
+    expect(fn () => $client->deleteDatabase('7', '9'))->toThrow(RuntimeException::class, 'not confirmed the database deletion');
+});
